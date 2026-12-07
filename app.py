@@ -109,11 +109,12 @@ def load_sheet_data():
     except:
         return None
 
+
 # --- 3. DUAL-API WEATHER ENGINE (OPEN-METEO + WTTR FALLBACK) ---
 def get_weather_by_coords(lat, lon):
     # API 1: Open-Meteo (Primary)
     try:
-        w_url = f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}¤t=temperature_2m"
+        w_url = f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m"
         r = requests.get(w_url, headers={"User-Agent": "OHE_ATD_Tool/1.0"}, timeout=6)
         if r.status_code == 200:
             data = r.json()
@@ -122,7 +123,7 @@ def get_weather_by_coords(lat, lon):
     except Exception:
         pass
 
-    # API 2: wttr.in (Backup agar Open-Meteo server IP block kare)
+    # API 2: wttr.in (Backup)
     try:
         b_url = f"https://wttr.in/{lat},{lon}?format=j1"
         r2 = requests.get(b_url, headers={"User-Agent": "OHE_ATD_Tool/1.0"}, timeout=6)
