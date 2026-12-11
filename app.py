@@ -109,7 +109,6 @@ def load_sheet_data():
     except:
         return None
 
-
 # --- 3. DUAL-API WEATHER ENGINE (OPEN-METEO + WTTR FALLBACK) ---
 def get_weather_by_coords(lat, lon):
     # API 1: Open-Meteo (Primary)
@@ -466,5 +465,159 @@ with btn_col2:
     </script>
     """
     st.components.v1.html(share_button_html, height=52)
+
+# --- 11. GEO-TAGGED SITE PHOTO ---
+from PIL import ImageOps, TiffImagePlugin
+import math
+import hashlib
+
+
+def gps_dms(value):
+    total = round(abs(value) * 3600 * 1000000)
+    degrees, remainder = divmod(total, 3600 * 1000000)
+    minutes, seconds = divmod(remainder, 60 * 1000000)
+    R = TiffImagePlugin.IFDRational
+    return (R(degrees, 1), R(minutes, 1), R(seconds, 1000000))
+
+
+def make_geo_photo(raw, info, captured):
+    photo = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert('RGB')
+    w, h = photo.size
+    pad = max(12, w // 35)
+    size = max(12, w // 30)
+    font = ImageFont.load_default(size=size)
+    heading = ImageFont.load_default(size=max(14, int(size * 1.2)))
+    probe = ImageDraw.Draw(photo)
+    lines = []
+    for text in [f"Structure No.: {info['structure']}",
+                 f"Location: {info['address']}",
+                 f"Latitude: {info['lat']:.6f} | Longitude: {info['lon']:.6f}",
+                 captured.strftime('Date & Time: %d-%b-%Y | %I:%M:%S %p IST')]:
+        line = ''
+        for char in text:
+            if line and probe.textlength(line + char, font=font) > w - 2 * pad:
+                lines.append(line.strip())
+                line = ''
+            line += char
+        if line:
+            lines.append(line.strip())
+    step = int(size * 1.6)
+    panel = 3 * pad + int(size * 1.8) + step * (len(lines) + 1)
+    out = Image.new('RGB', (w, h + panel), '#101820')
+    out.paste(photo, (0, 0))
+    d = ImageDraw.Draw(out)
+    d.rectangle((0, h, w, h + max(3, pad // 5)), fill='#00d4ff')
+    y = h + pad
+    d.text((pad, y), 'GEO-TAGGED SITE PHOTO', font=heading, fill='#00d4ff')
+    y += int(size * 1.8)
+    for line in lines:
+        d.text((pad, y), line, font=font, fill='white')
+        y += step
+    d.text((pad, y + pad // 2), 'OHE ATD SMART TOOL', font=font, fill='#00d4ff')
+    lat, lon = info['lat'], info['lon']
+    utc = info['gps_time'].astimezone(timezone.utc)
+    R = TiffImagePlugin.IFDRational
+    exif = Image.Exif()
+    exif[306] = captured.strftime('%Y:%m:%d %H:%M:%S')
+    exif[34853] = {0: b'\x02\x03\x00\x00', 1: 'N' if lat >= 0 else 'S',
+                   2: gps_dms(lat), 3: 'E' if lon >= 0 else 'W', 4: gps_dms(lon),
+                   7: (R(utc.hour), R(utc.minute), R(utc.second)),
+                   29: utc.strftime('%Y:%m:%d')}
+    result = io.BytesIO()
+    out.save(result, format='JPEG', quality=95, subsampling=0, exif=exif)
+    return result.getvalue()
+
+
+st.divider()
+st.subheader('📸 Geo-Tagged Site Photo')
+st.caption('Refresh device GPS at the site before preparing each photo. Allow camera and location permissions.')
+# Reuse the existing GPS widget in automatic mode; show one here in manual mode.
+photo_location = streamlit_geolocation() if manual_loc else location
+photo_structure = str(struct_disp)
+if photo_structure in ('Manual Entry', 'N/A'):
+    photo_structure = st.text_input('Structure Number for Photo', key='geo_structure').strip()
+else:
+    st.write(f'Structure No.: {photo_structure}')
+
+if 'geo_round' not in st.session_state:
+    st.session_state.geo_round = 0
+if st.button('📍 PREPARE PHOTO WITH GPS', key='geo_prepare'):
+    st.session_state.pop('geo_snapshot', None)
+    st.session_state.pop('geo_result', None)
+    st.session_state.geo_round += 1
+    try:
+        if not photo_structure:
+            raise ValueError('Enter a structure number.')
+        lat = float(photo_location['latitude'])
+        lon = float(photo_location['longitude'])
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError('Invalid GPS coordinates.')
+        if lat == 0 and lon == 0:
+            raise ValueError('GPS not ready.')
+        gps_time = datetime.now(ist_offset)
+        address = 'Address unavailable (GPS coordinates recorded)'
+        try:
+            response = requests.get('https://nominatim.openstreetmap.org/reverse',
+                params={'format': 'json', 'lat': lat, 'lon': lon, 'zoom': 18},
+                headers={'User-Agent': 'OHE_ATD_Tool/1.0'}, timeout=6)
+            response.raise_for_status()
+            address = response.json().get('display_name') or address
+        except Exception:
+            pass
+        st.session_state.geo_snapshot = dict(lat=lat, lon=lon, address=address,
+            structure=photo_structure, gps_time=gps_time)
+    except (TypeError, KeyError, ValueError) as e:
+        st.warning(f'GPS/photo preparation failed: {e}. Refresh device GPS and try again.')
+
+snapshot = st.session_state.get('geo_snapshot')
+if snapshot:
+    st.write(f"GPS selected: {snapshot['lat']:.6f}, {snapshot['lon']:.6f}")
+    st.caption(f"{snapshot['address']} | Structure: {snapshot['structure']}")
+    camera = st.camera_input('Capture Site Photo', key=f'geo_camera_{st.session_state.geo_round}')
+    if camera is not None:
+        raw = camera.getvalue()
+        digest = hashlib.sha256(raw).hexdigest()
+        saved = st.session_state.get('geo_result')
+        if not saved or saved['digest'] != digest:
+            st.session_state.pop('geo_result', None)
+            captured = datetime.now(ist_offset)
+            if photo_structure != snapshot['structure']:
+                st.warning('Structure changed. Prepare a new photo.')
+            elif (captured - snapshot['gps_time']).total_seconds() > 120:
+                st.warning('GPS preparation expired. Refresh GPS and prepare again.')
+            else:
+                try:
+                    jpg = make_geo_photo(raw, snapshot, captured)
+                    st.session_state.geo_result = dict(digest=digest, jpg=jpg,
+                        filename=captured.strftime('Geo_Photo_%Y%m%d_%H%M%S.jpg'))
+                except Exception as e:
+                    st.error(f'Photo processing failed: {e}')
+    else:
+        st.session_state.pop('geo_result', None)
+
+    saved = st.session_state.get('geo_result')
+    if saved:
+        st.image(saved['jpg'], caption='Geo-tagged photo preview')
+        a, b = st.columns(2)
+        with a:
+            st.download_button('💾 SAVE PHOTO', saved['jpg'], saved['filename'],
+                               'image/jpeg', key='geo_download', use_container_width=True)
+        with b:
+            payload = base64.b64encode(saved['jpg']).decode('ascii')
+            filename = saved['filename']
+            st.components.v1.html(f'''<button id="geoShare" style="width:100%;height:42px;background:#25D366;color:white;border:0;border-radius:8px;font-weight:bold;cursor:pointer">📲 SHARE PHOTO</button>
+<script>
+document.getElementById('geoShare').onclick = async () => {{
+  try {{
+    const bytes = Uint8Array.from(atob('{payload}'), c => c.charCodeAt(0));
+    const file = new File([bytes], '{filename}', {{type:'image/jpeg'}});
+    if (navigator.canShare && navigator.canShare({{files:[file]}})) {{
+      await navigator.share({{files:[file],title:'Geo-tagged site photo'}});
+    }} else {{ alert('File sharing unavailable. Use SAVE PHOTO and share from your gallery.'); }}
+  }} catch(e) {{ if(e.name !== 'AbortError') alert('Use SAVE PHOTO and share from your gallery.'); }}
+}};
+</script>''', height=52)
+    st.caption('GPS is the device-reported location, not proof of site presence. Photo time is server receipt time in IST. Address lookup: OpenStreetMap contributors.')
+
 
 st.markdown("<div style='text-align: center; font-size: 10px; margin-top: 25px; opacity: 0.6;'>DEVELOPED BY: A.K.MULCHANDANI JE/TRD</div>", unsafe_allow_html=True)
