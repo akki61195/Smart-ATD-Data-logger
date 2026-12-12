@@ -158,6 +158,16 @@ if "sync_id" not in st.session_state:
 if "synced_gps" not in st.session_state:
     st.session_state.synced_gps = None
 
+def reset_inspection():
+    epoch = st.session_state.get("inspection_epoch", 0) + 1
+    theme = st.session_state.get("dark_mode", True)
+    for key in list(st.session_state.keys()):
+        del st.session_state[key]
+    st.session_state.dark_mode = theme
+    st.session_state.inspection_epoch = epoch
+
+st.button("↻ NEXT INSPECTION — Clear entries", on_click=reset_inspection, help="Save your report first. Clears current readings, GPS and camera.")
+
 df = load_sheet_data()
 
 # --- 5. STRUCTURE SELECTION ---
@@ -356,7 +366,7 @@ photo_structure = str(struct_disp)
 if photo_structure in ('Manual Entry', 'N/A'):
     photo_structure = st.text_input('Structure Number', key='geo_structure').strip()
 st.caption('Complete inspection entries before opening the camera. Changing entries may reset the camera panel.')
-report_data = dict(structure=photo_structure, area=area_disp, length=L, temp=theta_2,
+report_data = dict(epoch=st.session_state.get("inspection_epoch", 0), structure=photo_structure, area=area_disp, length=L, temp=theta_2,
                    x=x_val, y=y_val, mx=x_measured, my=y_measured, gps=st.session_state.synced_gps)
 # Only numerical/text inspection data enters this iframe. No photo is sent back.
 payload = json.dumps(report_data, ensure_ascii=True).replace('<', '\\u003c')
@@ -367,9 +377,14 @@ html = r"""
 <div class="row"><strong>Site GPS (from Live Area &amp; Temp sync)</strong></div>
 <div id="gpsText">GPS not acquired</div><small id="accuracy"></small>
 <div class="row"><button id="open">📷 CAPTURE IMAGE</button><button id="snap" hidden>Take Photo</button><button id="cancel" hidden>Cancel</button></div>
-<video id="video" autoplay playsinline muted hidden></video>
+<div id="cameraPanel" hidden style="position:relative;background:#050a0f;padding:8px;border-radius:8px">
+<video id="video" autoplay playsinline muted></video>
+<div class="row"><button id="torch" hidden>⚡ Torch OFF</button><button id="focus" hidden>Focus</button><button id="full">Full screen</button></div>
+<label id="zoomLabel" hidden>Zoom <input id="zoom" type="range"><span id="zoomValue"></span></label>
+<div class="row"><button id="snap2">Take Photo</button><button id="close2">Close</button></div>
+<small id="cameraInfo"></small></div>
 <div id="status" role="status">Photo stays on this device. No file picker.</div>
-<div class="row"><button id="remove" hidden>Remove / Retake</button></div>
+<div class="row"><button id="remove" hidden>Remove Photo</button></div>
 <canvas id="preview" class="preview" width="3600" height="2400"></canvas>
 <div class="row"><button id="save">SAVE IMAGE</button><button id="share">SHARE REPORT</button></div>
 <small>JPEG · 3600 × 2400 · GPS coordinates printed when available. Address above is from the inspection form.</small>
@@ -380,22 +395,31 @@ const canvas=$('preview'), c=canvas.getContext('2d');
 function status(t){$('status').textContent=t;}
 function time(d){return d.toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hour12:true})+' IST';}
 if(fix){$('gpsText').textContent=fix.lat.toFixed(6)+', '+fix.lon.toFixed(6);$('accuracy').textContent='GPS sync: '+time(new Date(fix.ts));}else{$('gpsText').textContent='No synced GPS. Use Live Area & Temp sync above if required.';}
-function stop(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;$('video').hidden=true;$('snap').hidden=true;$('cancel').hidden=true;$('open').disabled=false;}
-$('open').onclick=async()=>{if(!data.structure){status('Enter structure number first.');return;}try{$('open').disabled=true;stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}}});$('video').srcObject=stream;$('video').hidden=false;$('snap').hidden=false;$('cancel').hidden=false;await $('video').play();status('Aim camera and tap Take Photo.');}catch(e){stop();status('Camera unavailable: '+e.message+' — allow camera permission in browser.');}};
+let track=null,caps={},torchOn=false,opening=false;
+async function applyCamera(settings){if(!track)return false;try{await track.applyConstraints({advanced:[settings]});return true;}catch(e){status('Camera control unavailable: '+e.message);return false;}}
+async function setupControls(){track=stream.getVideoTracks()[0];caps=track.getCapabilities?track.getCapabilities():{};torchOn=false;$('torch').hidden=!caps.torch;$('torch').textContent='⚡ Torch OFF';const modes=caps.focusMode||[];$('focus').hidden=!modes.includes('single-shot')&&!modes.includes('continuous');if(modes.includes('continuous'))await applyCamera({focusMode:'continuous'});$('zoomLabel').hidden=!caps.zoom;if(caps.zoom){const z=$('zoom');z.min=caps.zoom.min;z.max=caps.zoom.max;z.step=caps.zoom.step||0.1;z.value=track.getSettings().zoom||caps.zoom.min;$('zoomValue').textContent=Number(z.value).toFixed(1)+'×';}$('cameraInfo').textContent='Tap preview to focus where supported. '+(caps.torch?'Torch available.':'Torch not exposed by browser.');}
+$('torch').onclick=async()=>{const next=!torchOn;if(await applyCamera({torch:next})){torchOn=track?.getSettings().torch??next;$('torch').textContent='⚡ Torch '+(torchOn?'ON':'OFF');}};
+$('zoom').onchange=async()=>{await applyCamera({zoom:Number($('zoom').value)});$('zoomValue').textContent=Number(track?.getSettings().zoom??$('zoom').value).toFixed(1)+'×';};
+async function focusAt(point){const modes=caps.focusMode||[];const settings={};if(point&&caps.pointsOfInterest)settings.pointsOfInterest=[point];if(modes.includes('single-shot'))settings.focusMode='single-shot';else if(modes.includes('continuous'))settings.focusMode='continuous';if(Object.keys(settings).length){await applyCamera(settings);status(settings.pointsOfInterest?'Focus requested at selected point.':'Autofocus requested; point focus not exposed.');}else status('Manual focus not exposed by this browser.');}
+$('focus').onclick=()=>focusAt();$('video').onclick=e=>{const r=$('video').getBoundingClientRect(),v=$('video'),scale=Math.min(r.width/v.videoWidth,r.height/v.videoHeight),w=v.videoWidth*scale,h=v.videoHeight*scale;if(!w||!h)return;focusAt({x:Math.max(0,Math.min(1,(e.clientX-r.left-(r.width-w)/2)/w)),y:Math.max(0,Math.min(1,(e.clientY-r.top-(r.height-h)/2)/h))});};
+$('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await $('cameraPanel').requestFullscreen();}catch(e){status('Full screen not supported here. Use normal preview.');}};
+$('snap2').onclick=()=>$('snap').click();$('close2').onclick=()=>$('cancel').click();
+function stop(){if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});$('cameraPanel').hidden=true;track=null;caps={};torchOn=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;$('video').hidden=true;$('snap').hidden=true;$('cancel').hidden=true;$('open').disabled=false;}
+$('open').onclick=async()=>{if(!data.structure){status('Enter structure number first.');return;}try{$('open').disabled=true;stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}}});$('video').srcObject=stream;$('video').hidden=false;$('cameraPanel').hidden=false;await $('video').play();await setupControls();status('Aim camera and tap Take Photo.');}catch(e){stop();status('Camera unavailable: '+e.message+' — allow camera permission in browser.');}};
 $('cancel').onclick=()=>{stop();status('Camera closed.');};
-$('snap').onclick=()=>{const v=$('video');if(!v.videoWidth){status('Camera starting; try again.');return;}photo=document.createElement('canvas');photo.width=v.videoWidth;photo.height=v.videoHeight;photo.getContext('2d').drawImage(v,0,0);captured=new Date();photoFix=fix?{...fix}:null;stop();$('remove').hidden=false;status('Photo captured locally: '+photo.width+' × '+photo.height+(photoFix?'':' · No synced GPS; photo is not geotagged.'));render();};
-$('remove').onclick=()=>{stop();photo=null;photoFix=null;captured=null;$('remove').hidden=true;status('Photo removed.');render();};
+$('snap').onclick=()=>{const v=$('video');if(!v.videoWidth){status('Camera starting; try again.');return;}photo=document.createElement('canvas');photo.width=v.videoWidth;photo.height=v.videoHeight;photo.getContext('2d').drawImage(v,0,0);captured=new Date();photoFix=fix?{...fix}:null;stop();$('remove').hidden=false;$('open').textContent='↻ RETAKE PHOTO';status('Photo captured locally: '+photo.width+' × '+photo.height+(photoFix?'':' · No synced GPS; photo is not geotagged.'));render();};
+$('remove').onclick=()=>{stop();photo=null;photoFix=null;captured=null;$('remove').hidden=true;$('open').textContent='📷 CAPTURE IMAGE';status('Photo removed.');render();};
 function text(t,x,y,size=60,color='white',max=1900){c.font=size+'px sans-serif';c.fillStyle=color;c.fillText(String(t),x,y,max);}
 function wrap(t,x,y,max,size,lines){c.font=size+'px sans-serif';let words=String(t).split(/\s+/),line='',out=[];for(const w of words){if(line&&c.measureText(line+' '+w).width>max){out.push(line);line=w;}else line=(line+' '+w).trim();}if(line)out.push(line);out.slice(0,lines).forEach((l,i)=>text(l+(i===lines-1&&out.length>lines?'…':''),x,y+i*(size+12),size,'white',max));}
 function render(){const rev=++revision;blob=null;$('save').disabled=$('share').disabled=true;c.fillStyle='#050a0f';c.fillRect(0,0,3600,2400);c.strokeStyle='#00d4ff';c.lineWidth=8;c.strokeRect(45,45,3510,2310);text('OHE ATD SMART TOOL RECORD',100,170,90,'#00d4ff',3400);c.fillStyle='#00d4ff';c.fillRect(100,225,3400,5);
 let fields=[['DATE & TIME',time(captured||new Date())],['LOCATION / SECTION',data.area],['STRUCTURE NO.',data.structure||'Not entered'],['TENSION LENGTH',data.length+' m'],['TEMPERATURE',data.temp+' °C']];let ys=[350,570,930,1150,1370];fields.forEach(([k,v],i)=>{text(k,110,ys[i],48,'#9daab5');wrap(v,110,ys[i]+85,1900,60,i===1?3:1);});c.fillStyle='#1c2128';c.fillRect(100,1570,1950,710);c.strokeRect(100,1570,1950,710);[['X',data.x,data.mx],['Y',data.y,data.my]].forEach(([a,b,m],i)=>{let y=1690+i*290;text(a+' (Chart): '+Number(b).toFixed(0)+' mm',150,y,70,'#ffb703');text('Measured: '+Number(m).toFixed(0)+' mm',150,y+105,65);});c.strokeRect(2110,275,1390,2025);
 if(photo){let ratio=Math.min(1330/photo.width,1590/photo.height),w=photo.width*ratio,h=photo.height*ratio;c.drawImage(photo,2140+(1330-w)/2,305+(1590-h)/2,w,h);text('SITE PHOTO · '+data.structure,2150,1990,48,'#00d4ff',1300);text(time(captured),2150,2070,45,'white',1300);text(photoFix?photoFix.lat.toFixed(6)+', '+photoFix.lon.toFixed(6):'GPS not synced',2150,2150,45,'white',1300);if(photoFix)text('GPS sync: '+time(new Date(photoFix.ts)),2150,2230,42,'white',1300);}else{text('NO SITE PHOTO',2310,1250,65,'#9daab5',1100);}
 canvas.toBlob(b=>{if(rev!==revision)return;blob=b;$('save').disabled=$('share').disabled=!b;},'image/jpeg',.92);}
-function filename(){return 'ATD_Record_'+new Date().toISOString().replace(/[:.]/g,'-')+'.jpg';}
+function filename(){const d=captured||new Date(),parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(d),p=Object.fromEntries(parts.map(x=>[x.type,x.value]));return 'ATD_'+(data.structure||'Unknown').replace(/[^a-zA-Z0-9_-]/g,'-')+'_'+p.day+'-'+p.month+'-'+p.year+'_'+p.hour+p.minute+p.second+'.jpg';}
 $('save').onclick=()=>{if(!blob)return;const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename();a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);};
 $('share').onclick=async()=>{if(!blob)return;const file=new File([blob],filename(),{type:'image/jpeg'});try{if(navigator.canShare&&navigator.canShare({files:[file]}))await navigator.share({files:[file],title:'OHE ATD Record'});else status('File sharing not supported here. Save Image and attach manually.');}catch(e){status('Share not completed. Use Save Image if needed.');}};
 window.addEventListener('pagehide',stop);render();
 </script>
 """.replace('__PAYLOAD__', payload)
-st.components.v1.html(html, height=780, scrolling=True)
+st.components.v1.html(html, height=1050, scrolling=True)
 st.markdown("<div style='text-align:center;font-size:10px;margin-top:25px;opacity:.6;'>DEVELOPED BY: A.K.MULCHANDANI JE/TRD</div>", unsafe_allow_html=True)
