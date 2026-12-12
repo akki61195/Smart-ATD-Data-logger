@@ -343,322 +343,54 @@ curr_dt = datetime.now(ist_offset).strftime("%d-%b-%Y %I:%M:%S %p")
 struct_disp = selected_struct if "selected_struct" in locals() else "N/A"
 area_disp = st.session_state.get("area_name", "Manual Mode")
 
-# --- 9. GEO-TAGGED REPORT PHOTO ---
-from PIL import ImageOps, TiffImagePlugin
-import math
-import hashlib
-
-
-def gps_dms(value):
-    total = round(abs(value) * 3600 * 1000000)
-    degrees, remainder = divmod(total, 3600 * 1000000)
-    minutes, seconds = divmod(remainder, 60 * 1000000)
-    R = TiffImagePlugin.IFDRational
-    return (R(degrees, 1), R(minutes, 1), R(seconds, 1000000))
-
-
-def make_geo_photo(raw, info, captured):
-    photo = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert('RGB')
-    w, h = photo.size
-    pad = max(12, w // 35)
-    size = max(12, w // 30)
-    font = ImageFont.load_default(size=size)
-    heading = ImageFont.load_default(size=max(14, int(size * 1.2)))
-    probe = ImageDraw.Draw(photo)
-    lines = []
-    for text in [f"Structure No.: {info['structure']}",
-                 f"Location: {info['address']}",
-                 f"Latitude: {info['lat']:.6f} | Longitude: {info['lon']:.6f}",
-                 captured.strftime('Date & Time: %d-%b-%Y | %I:%M:%S %p IST')]:
-        line = ''
-        for char in text:
-            if line and probe.textlength(line + char, font=font) > w - 2 * pad:
-                lines.append(line.strip())
-                line = ''
-            line += char
-        if line:
-            lines.append(line.strip())
-    step = int(size * 1.6)
-    panel = 3 * pad + int(size * 1.8) + step * (len(lines) + 1)
-    out = Image.new('RGB', (w, h + panel), '#101820')
-    out.paste(photo, (0, 0))
-    d = ImageDraw.Draw(out)
-    d.rectangle((0, h, w, h + max(3, pad // 5)), fill='#00d4ff')
-    y = h + pad
-    d.text((pad, y), 'GEO-TAGGED SITE PHOTO', font=heading, fill='#00d4ff')
-    y += int(size * 1.8)
-    for line in lines:
-        d.text((pad, y), line, font=font, fill='white')
-        y += step
-    d.text((pad, y + pad // 2), 'OHE ATD SMART TOOL', font=font, fill='#00d4ff')
-    lat, lon = info['lat'], info['lon']
-    utc = info['gps_time'].astimezone(timezone.utc)
-    R = TiffImagePlugin.IFDRational
-    exif = Image.Exif()
-    exif[306] = captured.strftime('%Y:%m:%d %H:%M:%S')
-    exif[34853] = {0: b'\x02\x03\x00\x00', 1: 'N' if lat >= 0 else 'S',
-                   2: gps_dms(lat), 3: 'E' if lon >= 0 else 'W', 4: gps_dms(lon),
-                   7: (R(utc.hour), R(utc.minute), R(utc.second)),
-                   29: utc.strftime('%Y:%m:%d')}
-    result = io.BytesIO()
-    out.save(result, format='JPEG', quality=95, subsampling=0, exif=exif)
-    return result.getvalue()
-
-
+# --- 9. LOCAL CAMERA AND REPORT ---
+import json
 st.divider()
-st.subheader('📸 Geo-Tagged Site Photo')
-st.caption('Refresh device GPS at the site before preparing each photo. Allow camera and location permissions.')
-# Reuse the existing GPS widget in automatic mode; show one here in manual mode.
-photo_location = streamlit_geolocation() if manual_loc else location
 photo_structure = str(struct_disp)
-report_photo = None
 if photo_structure in ('Manual Entry', 'N/A'):
-    photo_structure = st.text_input('Structure Number for Photo', key='geo_structure').strip()
-else:
-    st.write(f'Structure No.: {photo_structure}')
-
-if 'geo_round' not in st.session_state:
-    st.session_state.geo_round = 0
-if st.button('📍 PREPARE PHOTO WITH GPS', key='geo_prepare'):
-    st.session_state.pop('geo_snapshot', None)
-    st.session_state.pop('geo_result', None)
-    st.session_state.geo_round += 1
-    try:
-        if not photo_structure:
-            raise ValueError('Enter a structure number.')
-        lat = float(photo_location['latitude'])
-        lon = float(photo_location['longitude'])
-        if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
-            raise ValueError('Invalid GPS coordinates.')
-        if lat == 0 and lon == 0:
-            raise ValueError('GPS not ready.')
-        gps_time = datetime.now(ist_offset)
-        address = 'Address unavailable (GPS coordinates recorded)'
-        try:
-            response = requests.get('https://nominatim.openstreetmap.org/reverse',
-                params={'format': 'json', 'lat': lat, 'lon': lon, 'zoom': 18},
-                headers={'User-Agent': 'OHE_ATD_Tool/1.0'}, timeout=6)
-            response.raise_for_status()
-            address = response.json().get('display_name') or address
-        except Exception:
-            pass
-        st.session_state.geo_snapshot = dict(lat=lat, lon=lon, address=address,
-            structure=photo_structure, gps_time=gps_time)
-    except (TypeError, KeyError, ValueError) as e:
-        st.warning(f'GPS/photo preparation failed: {e}. Refresh device GPS and try again.')
-
-snapshot = st.session_state.get('geo_snapshot')
-if snapshot:
-    st.write(f"GPS selected: {snapshot['lat']:.6f}, {snapshot['lon']:.6f}")
-    st.caption(f"{snapshot['address']} | Structure: {snapshot['structure']}")
-    camera = st.file_uploader('📷 Add original HD camera photo', type=['jpg', 'jpeg', 'png'], key=f'geo_camera_{st.session_state.geo_round}')
-    st.caption('On Android choose Camera if offered, or take a full-resolution photo in the Camera app and select it here.')
-    if camera is not None:
-        raw = camera.getvalue()
-        digest = hashlib.sha256(raw).hexdigest()
-        saved = st.session_state.get('geo_result')
-        if not saved or saved['digest'] != digest:
-            st.session_state.pop('geo_result', None)
-            captured = datetime.now(ist_offset)
-            if photo_structure != snapshot['structure']:
-                st.warning('Structure changed. Prepare a new photo.')
-            elif (captured - snapshot['gps_time']).total_seconds() > 300:
-                st.warning('GPS preparation expired. Refresh GPS and prepare again.')
-            else:
-                try:
-                    jpg = make_geo_photo(raw, snapshot, captured)
-                    st.session_state.geo_result = dict(digest=digest, jpg=jpg,
-                        filename=captured.strftime('Geo_Photo_%Y%m%d_%H%M%S.jpg'),
-                        size=ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).size)
-                except Exception as e:
-                    st.error(f'Photo processing failed: {e}')
-    # Keep processed photo across Streamlit reruns; clear explicitly below.
-    if st.button('Remove photo / retake', key='geo_remove'):
-        st.session_state.pop('geo_result', None)
-        st.session_state.pop('geo_snapshot', None)
-        st.session_state.geo_round += 1
-        st.rerun()
-
-    saved = st.session_state.get('geo_result')
-    if saved and snapshot['structure'] == photo_structure:
-        st.image(saved['jpg'], caption='Geo-tagged photo preview')
-        st.caption(f"Original photo: {saved['size'][0]} × {saved['size'][1]} px")
-        if min(saved['size']) < 720:
-            st.warning('Low-resolution photo. Retake using your phone camera at full resolution.')
-        report_photo = saved
-st.caption('Use a freshly captured original camera photo, not a screenshot or an old gallery photo. GPS is device-reported; photo time is server receipt time (IST). Address: OpenStreetMap contributors.')
-
-# --- 10. ULTRA HD IMAGE CARD GENERATOR ---
-scale = 3
-width, height = 900 * scale, 570 * scale
-img = Image.new("RGB", (width, height), color="#050a0f")
-draw = ImageDraw.Draw(img)
-
-try:
-    font_title = ImageFont.load_default(size=25 * scale)
-    font_body = ImageFont.load_default(size=17 * scale)
-    font_val = ImageFont.load_default(size=19 * scale)
-except Exception:
-    font_title = font_body = font_val = ImageFont.load_default()
-
-draw.rectangle([20 * scale, 20 * scale, width - 20 * scale, height - 20 * scale], outline="#00d4ff", width=5 * scale)
-draw.text((40 * scale, 40 * scale), "OHE ATD SMART TOOL RECORD", fill="#00d4ff", font=font_title)
-draw.line([(40 * scale, 100 * scale), (width - 40 * scale, 100 * scale)], fill="#00d4ff", width=3 * scale)
-
-lines = [
-    f"Date & Time: {curr_dt}",
-    f"Location / Section: {area_disp[:40]}",
-    f"Structure No: {photo_structure or struct_disp}",
-    f"Tension Length (L): {L} m",
-    f"Temperature: {theta_2} °C",
-]
-y_off = 120 * scale
-for line in lines:
-    draw.text((40 * scale, y_off), line, fill="#ffffff", font=font_body)
-    y_off += 40 * scale
-
-draw.rectangle([40 * scale, 340 * scale, width - 40 * scale, 520 * scale], fill="#1c2128", outline="#00d4ff", width=3 * scale)
-draw.text((60 * scale, 360 * scale), f"X (Chart): {x_val:.0f} mm  |  X (Measured): {x_measured:.0f} mm", fill="#ffb703", font=font_val)
-draw.text((60 * scale, 430 * scale), f"Y (Chart): {y_val:.0f} mm  |  Y (Measured): {y_measured:.0f} mm", fill="#ffb703", font=font_val)
-
-if report_photo is not None:
-    with Image.open(io.BytesIO(report_photo['jpg'])) as tagged:
-        tagged.load()
-        report_exif = tagged.getexif()
-        canvas = Image.new('RGB', (3600, 2400), '#050a0f')
-        d = ImageDraw.Draw(canvas)
-        title = ImageFont.load_default(size=90)
-        body = ImageFont.load_default(size=60)
-        small = ImageFont.load_default(size=48)
-        d.rectangle((45,45,3555,2355), outline='#00d4ff', width=8)
-        d.text((100,85), 'OHE ATD SMART TOOL RECORD', font=title, fill='#00d4ff')
-        d.line((100,225,3500,225), fill='#00d4ff', width=5)
-        y = 310
-        for label, value in [('DATE & TIME', curr_dt), ('LOCATION / SECTION', area_disp[:140]), ('STRUCTURE NO.', str(photo_structure or struct_disp)), ('TENSION LENGTH', f'{L} m'), ('TEMPERATURE', f'{theta_2} °C')]:
-            d.text((110,y), label, font=small, fill='#9daab5')
-            y += 70
-            line = ''
-            for word in str(value).split():
-                candidate = (line + ' ' + word).strip()
-                if line and d.textlength(candidate, font=body) > 1900:
-                    d.text((110,y), line, font=body, fill='white'); y += 78; line = word
-                else:
-                    line = candidate
-            d.text((110,y), line, font=body, fill='white'); y += 110
-        y = max(y+30, 1570)
-        d.rectangle((100,y,2050,2280), fill='#1c2128', outline='#00d4ff', width=5)
-        for i, (axis, calc, measured) in enumerate([('X',x_val,x_measured),('Y',y_val,y_measured)]):
-            yy = y+45+i*230
-            d.text((150,yy), f'{axis} (Chart): {calc:.0f} mm', font=body, fill='#ffb703')
-            d.text((150,yy+90), f'Measured: {measured:.0f} mm', font=body, fill='white')
-        d.rectangle((2110,275,3500,2300), outline='#00d4ff', width=5)
-        fitted = ImageOps.contain(tagged.convert('RGB'), (1330,1965), Image.Resampling.LANCZOS)
-        canvas.paste(fitted, (2110+(1390-fitted.width)//2,275+(2025-fitted.height)//2))
-        img = canvas
-else:
-    report_exif = None
-buf = io.BytesIO()
-if report_exif is not None:
-    img.save(buf, format='JPEG', quality=92, subsampling=0, optimize=True, exif=report_exif)
-else:
-    img.save(buf, format='JPEG', quality=92, subsampling=0, optimize=True)
-st.image(buf.getvalue(), caption='Final report preview (same file as Save Image)')
-if report_photo is not None:
-    st.success('Site photo included in report.')
-else:
-    st.warning('Report currently has no site photo. Prepare GPS and add a photo before saving if required.')
-st.caption(f'Report resolution: {img.width} × {img.height} px | {len(buf.getvalue()) / 1048576:.2f} MB')
-
-# --- 11. SAVE & SHARE BUTTONS ---
-b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
-file_name_ts = f"ATD_Record_{datetime.now(ist_offset).strftime('%Y%m%d_%H%M%S')}.jpg"
-
-share_text = f"""⚡ *OHE ATD INSPECTION RECORD* ⚡
-📅 Date: {curr_dt}
-📍 Section: {area_disp[:35]}
-🏗️ Mast: {photo_structure or struct_disp}
-📏 Tension Length (L): {L} m
-🌡️ Temp: {theta_2} °C
------------------------------
-🔹 *X (Pulley Gap):* Calc {x_val:.0f} mm | Measured {x_measured:.0f} mm
-🔹 *Y (Weight Ht):* Calc {y_val:.0f} mm | Measured {y_measured:.0f} mm
------------------------------
-_Report generated via OHE ATD Smart Tool_"""
-
-encoded_text = urllib.parse.quote(share_text)
-whatsapp_fallback_url = f"https://api.whatsapp.com/send?text={encoded_text}"
-
-btn_col1, btn_col2 = st.columns(2)
-with btn_col1:
-    def notify_save():
-        st.toast("✅ Image Saved Successfully!", icon="💾")
-
-    st.download_button(
-        label="💾 SAVE IMAGE",
-        data=buf.getvalue(),
-        file_name=file_name_ts,
-        mime="image/jpeg",
-        on_click="ignore",
-        use_container_width=True,
-        disabled=bool(snapshot and report_photo is None)
-    )
-
-with btn_col2:
-    share_button_html = f"""
-    <div style="display: flex; justify-content: center;">
-        <button id="shareBtn" style="
-            background-color: #25D366;
-            color: white;
-            border: 1.5px solid #20ba5a;
-            font-weight: bold;
-            font-size: 14px;
-            width: 100%;
-            height: 42px;
-            border-radius: 8px;
-            cursor: pointer;
-        ">📲 SHARE REPORT</button>
-    </div>
-
-    <script>
-    document.getElementById('shareBtn').onclick = async function() {{
-        const b64Data = '{b64_img}';
-        const fileName = '{file_name_ts}';
-        const shareMsg = decodeURIComponent('{encoded_text}');
-
-        try {{
-            const byteCharacters = atob(b64Data);
-            const byteNumbers = new Array(byteCharacters.length);
-            for (let i = 0; i < byteCharacters.length; i++) {{
-                byteNumbers[i] = byteCharacters.charCodeAt(i);
-            }}
-            const byteArray = new Uint8Array(byteNumbers);
-            const blob = new Blob([byteArray], {{ type: 'image/jpeg' }});
-            const file = new File([blob], fileName, {{ type: 'image/jpeg' }});
-
-            if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
-                await navigator.share({{
-                    title: 'OHE ATD Record',
-                    text: shareMsg,
-                    files: [file]
-                }});
-            }} else if (navigator.share) {{
-                alert("Image sharing unavailable. Save the report and attach it manually; only text will be shared now.");
-                await navigator.share({{
-                    title: 'OHE ATD Record',
-                    text: shareMsg
-                }});
-            }} else {{
-                alert('Image sharing unavailable. Use SAVE IMAGE and attach the report manually.');
-            }}
-        }} catch (err) {{
-            alert('Image sharing unavailable. Use SAVE IMAGE and attach the report manually.');
-        }}
-    }};
-    </script>
-    """
-    if not (snapshot and report_photo is None):
-        st.components.v1.html(share_button_html, height=52)
-    else:
-        st.info("Add the prepared photo before sharing.")
-
-st.markdown("<div style='text-align: center; font-size: 10px; margin-top: 25px; opacity: 0.6;'>DEVELOPED BY: A.K.MULCHANDANI JE/TRD</div>", unsafe_allow_html=True)
+    photo_structure = st.text_input('Structure Number', key='geo_structure').strip()
+st.caption('Complete inspection entries before opening the camera. Changing entries may reset the camera panel.')
+report_data = dict(structure=photo_structure, area=area_disp, length=L, temp=theta_2,
+                   x=x_val, y=y_val, mx=x_measured, my=y_measured)
+# Only numerical/text inspection data enters this iframe. No photo is sent back.
+payload = json.dumps(report_data, ensure_ascii=True).replace('<', '\\u003c')
+html = r"""
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px system-ui;color:#e8f4fa;background:#101820}button{border:1px solid #258ba0;border-radius:8px;background:#123747;color:white;padding:12px;font-weight:700;cursor:pointer}button:disabled{opacity:.4}#gps{padding:7px 10px} .row{display:flex;gap:8px;align-items:center;margin:10px 0}.row button:not(#gps){flex:1}video,canvas.preview{width:100%;max-height:330px;object-fit:contain;background:#050a0f;border-radius:8px}small{color:#a7b9c4}#status{min-height:38px} [hidden]{display:none!important}
+</style>
+<div class="row"><strong>Site GPS</strong><button id="gps" aria-label="Refresh GPS">↻ GPS Refresh</button></div>
+<div id="gpsText">GPS not acquired</div><small id="accuracy"></small>
+<div class="row"><button id="open">📷 CAPTURE IMAGE</button><button id="snap" hidden>Take Photo</button><button id="cancel" hidden>Cancel</button></div>
+<video id="video" autoplay playsinline muted hidden></video>
+<div id="status" role="status">Photo stays on this device. No file picker.</div>
+<div class="row"><button id="remove" hidden>Remove / Retake</button></div>
+<canvas id="preview" class="preview" width="3600" height="2400"></canvas>
+<div class="row"><button id="save">SAVE IMAGE</button><button id="share">SHARE REPORT</button></div>
+<small>JPEG · 3600 × 2400 · GPS coordinates printed when available. Address above is from the inspection form.</small>
+<script>
+const data = __PAYLOAD__;
+const $=id=>document.getElementById(id);let stream=null,photo=null,fix=null,photoFix=null,captured=null,blob=null,revision=0;
+const canvas=$('preview'), c=canvas.getContext('2d');
+function status(t){$('status').textContent=t;}
+function time(d){return d.toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hour12:true})+' IST';}
+function gps(){if(!navigator.geolocation){status('GPS unavailable in this browser.');return;}$('gps').disabled=true;$('gpsText').textContent='Acquiring fresh GPS…';navigator.geolocation.getCurrentPosition(p=>{fix={lat:p.coords.latitude,lon:p.coords.longitude,accuracy:p.coords.accuracy,ts:p.timestamp};$('gpsText').textContent=fix.lat.toFixed(6)+', '+fix.lon.toFixed(6);$('accuracy').textContent='Accuracy ±'+Math.round(fix.accuracy)+' m · '+time(new Date(fix.ts));$('gps').disabled=false;if(!photo)render();},e=>{fix=null;$('gpsText').textContent='GPS unavailable: '+e.message;$('accuracy').textContent='';$('gps').disabled=false;if(!photo)render();},{enableHighAccuracy:true,maximumAge:0,timeout:20000});}
+$('gps').onclick=gps;
+function stop(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;$('video').hidden=true;$('snap').hidden=true;$('cancel').hidden=true;$('open').disabled=false;}
+$('open').onclick=async()=>{if(!data.structure){status('Enter structure number first.');return;}try{$('open').disabled=true;stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}}});$('video').srcObject=stream;$('video').hidden=false;$('snap').hidden=false;$('cancel').hidden=false;await $('video').play();status('Aim camera and tap Take Photo.');}catch(e){stop();status('Camera unavailable: '+e.message+' — allow camera permission in browser.');}};
+$('cancel').onclick=()=>{stop();status('Camera closed.');};
+$('snap').onclick=()=>{const v=$('video');if(!v.videoWidth){status('Camera starting; try again.');return;}photo=document.createElement('canvas');photo.width=v.videoWidth;photo.height=v.videoHeight;photo.getContext('2d').drawImage(v,0,0);captured=new Date();photoFix=fix&&Date.now()-fix.ts<=300000?{...fix}:null;stop();$('remove').hidden=false;status('Photo captured locally: '+photo.width+' × '+photo.height+(photoFix?'':' · No fresh GPS; photo is not geotagged.'));render();};
+$('remove').onclick=()=>{stop();photo=null;photoFix=null;captured=null;$('remove').hidden=true;status('Photo removed.');render();};
+function text(t,x,y,size=60,color='white',max=1900){c.font=size+'px sans-serif';c.fillStyle=color;c.fillText(String(t),x,y,max);}
+function wrap(t,x,y,max,size,lines){c.font=size+'px sans-serif';let words=String(t).split(/\s+/),line='',out=[];for(const w of words){if(line&&c.measureText(line+' '+w).width>max){out.push(line);line=w;}else line=(line+' '+w).trim();}if(line)out.push(line);out.slice(0,lines).forEach((l,i)=>text(l+(i===lines-1&&out.length>lines?'…':''),x,y+i*(size+12),size,'white',max));}
+function render(){const rev=++revision;blob=null;$('save').disabled=$('share').disabled=true;c.fillStyle='#050a0f';c.fillRect(0,0,3600,2400);c.strokeStyle='#00d4ff';c.lineWidth=8;c.strokeRect(45,45,3510,2310);text('OHE ATD SMART TOOL RECORD',100,170,90,'#00d4ff',3400);c.fillStyle='#00d4ff';c.fillRect(100,225,3400,5);
+let fields=[['DATE & TIME',time(captured||new Date())],['LOCATION / SECTION',data.area],['STRUCTURE NO.',data.structure||'Not entered'],['TENSION LENGTH',data.length+' m'],['TEMPERATURE',data.temp+' °C']];let ys=[350,570,930,1150,1370];fields.forEach(([k,v],i)=>{text(k,110,ys[i],48,'#9daab5');wrap(v,110,ys[i]+85,1900,60,i===1?3:1);});c.fillStyle='#1c2128';c.fillRect(100,1570,1950,710);c.strokeRect(100,1570,1950,710);[['X',data.x,data.mx],['Y',data.y,data.my]].forEach(([a,b,m],i)=>{let y=1690+i*290;text(a+' (Chart): '+Number(b).toFixed(0)+' mm',150,y,70,'#ffb703');text('Measured: '+Number(m).toFixed(0)+' mm',150,y+105,65);});c.strokeRect(2110,275,1390,2025);
+if(photo){let ratio=Math.min(1330/photo.width,1590/photo.height),w=photo.width*ratio,h=photo.height*ratio;c.drawImage(photo,2140+(1330-w)/2,305+(1590-h)/2,w,h);text('SITE PHOTO · '+data.structure,2150,1990,48,'#00d4ff',1300);text(time(captured),2150,2070,45,'white',1300);text(photoFix?photoFix.lat.toFixed(6)+', '+photoFix.lon.toFixed(6):'GPS unavailable at capture',2150,2150,45,'white',1300);if(photoFix)text('GPS accuracy ±'+Math.round(photoFix.accuracy)+' m',2150,2230,42,'white',1300);}else{text('NO SITE PHOTO',2310,1250,65,'#9daab5',1100);}
+canvas.toBlob(b=>{if(rev!==revision)return;blob=b;$('save').disabled=$('share').disabled=!b;},'image/jpeg',.92);}
+function filename(){return 'ATD_Record_'+new Date().toISOString().replace(/[:.]/g,'-')+'.jpg';}
+$('save').onclick=()=>{if(!blob)return;const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename();a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);};
+$('share').onclick=async()=>{if(!blob)return;const file=new File([blob],filename(),{type:'image/jpeg'});try{if(navigator.canShare&&navigator.canShare({files:[file]}))await navigator.share({files:[file],title:'OHE ATD Record'});else status('File sharing not supported here. Save Image and attach manually.');}catch(e){status('Share not completed. Use Save Image if needed.');}};
+window.addEventListener('pagehide',stop);render();
+</script>
+""".replace('__PAYLOAD__', payload)
+st.components.v1.html(html, height=780, scrolling=True)
+st.markdown("<div style='text-align:center;font-size:10px;margin-top:25px;opacity:.6;'>DEVELOPED BY: A.K.MULCHANDANI JE/TRD</div>", unsafe_allow_html=True)
