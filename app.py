@@ -338,135 +338,12 @@ with col_y1:
 with col_y2:
     y_measured = st.number_input("Site Measured Y (mm)", value=float(round(y_val, 1)), step=1.0)
 
-# --- 9. ULTRA HD IMAGE CARD GENERATOR ---
 ist_offset = timezone(timedelta(hours=5, minutes=30))
 curr_dt = datetime.now(ist_offset).strftime("%d-%b-%Y %I:%M:%S %p")
 struct_disp = selected_struct if "selected_struct" in locals() else "N/A"
 area_disp = st.session_state.get("area_name", "Manual Mode")
 
-scale = 3
-width, height = 900 * scale, 570 * scale
-img = Image.new("RGB", (width, height), color="#050a0f")
-draw = ImageDraw.Draw(img)
-
-try:
-    font_title = ImageFont.load_default(size=25 * scale)
-    font_body = ImageFont.load_default(size=17 * scale)
-    font_val = ImageFont.load_default(size=19 * scale)
-except Exception:
-    font_title = font_body = font_val = ImageFont.load_default()
-
-draw.rectangle([20 * scale, 20 * scale, width - 20 * scale, height - 20 * scale], outline="#00d4ff", width=5 * scale)
-draw.text((40 * scale, 40 * scale), "⚡ OHE ATD SMART TOOL RECORD", fill="#00d4ff", font=font_title)
-draw.line([(40 * scale, 100 * scale), (width - 40 * scale, 100 * scale)], fill="#00d4ff", width=3 * scale)
-
-lines = [
-    f"📅 Date & Time: {curr_dt}",
-    f"📍 Location / Section: {area_disp[:40]}",
-    f"🏗️ Structure No: {struct_disp}",
-    f"📏 Tension Length (L): {L} m",
-    f"🌡️ Temperature: {theta_2} °C",
-]
-y_off = 120 * scale
-for line in lines:
-    draw.text((40 * scale, y_off), line, fill="#ffffff", font=font_body)
-    y_off += 40 * scale
-
-draw.rectangle([40 * scale, 340 * scale, width - 40 * scale, 520 * scale], fill="#1c2128", outline="#00d4ff", width=3 * scale)
-draw.text((60 * scale, 360 * scale), f"X (Chart): {x_val:.0f} mm  |  X (Measured): {x_measured:.0f} mm", fill="#ffb703", font=font_val)
-draw.text((60 * scale, 430 * scale), f"Y (Chart): {y_val:.0f} mm  |  Y (Measured): {y_measured:.0f} mm", fill="#ffb703", font=font_val)
-
-buf = io.BytesIO()
-img.save(buf, format="PNG")
-
-# --- 10. SAVE & SHARE BUTTONS ---
-b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
-file_name_ts = f"ATD_Record_{datetime.now(ist_offset).strftime('%Y%m%d_%H%M%S')}.png"
-
-share_text = f"""⚡ *OHE ATD INSPECTION RECORD* ⚡
-📅 Date: {curr_dt}
-📍 Section: {area_disp[:35]}
-🏗️ Mast: {struct_disp}
-📏 Tension Length (L): {L} m
-🌡️ Temp: {theta_2} °C
------------------------------
-🔹 *X (Pulley Gap):* Calc {x_val:.0f} mm | Measured {x_measured:.0f} mm
-🔹 *Y (Weight Ht):* Calc {y_val:.0f} mm | Measured {y_measured:.0f} mm
------------------------------
-_Report generated via OHE ATD Smart Tool_"""
-
-encoded_text = urllib.parse.quote(share_text)
-whatsapp_fallback_url = f"https://api.whatsapp.com/send?text={encoded_text}"
-
-btn_col1, btn_col2 = st.columns(2)
-with btn_col1:
-    def notify_save():
-        st.toast("✅ Image Saved Successfully!", icon="💾")
-
-    st.download_button(
-        label="💾 SAVE IMAGE",
-        data=buf.getvalue(),
-        file_name=file_name_ts,
-        mime="image/png",
-        on_click=notify_save,
-        use_container_width=True
-    )
-
-with btn_col2:
-    share_button_html = f"""
-    <div style="display: flex; justify-content: center;">
-        <button id="shareBtn" style="
-            background-color: #25D366;
-            color: white;
-            border: 1.5px solid #20ba5a;
-            font-weight: bold;
-            font-size: 14px;
-            width: 100%;
-            height: 42px;
-            border-radius: 8px;
-            cursor: pointer;
-        ">📲 SHARE REPORT</button>
-    </div>
-
-    <script>
-    document.getElementById('shareBtn').onclick = async function() {{
-        const b64Data = '{b64_img}';
-        const fileName = '{file_name_ts}';
-        const shareMsg = decodeURIComponent('{encoded_text}');
-
-        try {{
-            const byteCharacters = atob(b64Data);
-            const byteNumbers = new Array(byteCharacters.length);
-            for (let i = 0; i < byteCharacters.length; i++) {{
-                byteNumbers[i] = byteCharacters.charCodeAt(i);
-            }}
-            const byteArray = new Uint8Array(byteNumbers);
-            const blob = new Blob([byteArray], {{ type: 'image/png' }});
-            const file = new File([blob], fileName, {{ type: 'image/png' }});
-
-            if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
-                await navigator.share({{
-                    title: 'OHE ATD Record',
-                    text: shareMsg,
-                    files: [file]
-                }});
-            }} else if (navigator.share) {{
-                await navigator.share({{
-                    title: 'OHE ATD Record',
-                    text: shareMsg
-                }});
-            }} else {{
-                window.open('{whatsapp_fallback_url}', '_blank');
-            }}
-        }} catch (err) {{
-            window.open('{whatsapp_fallback_url}', '_blank');
-        }}
-    }};
-    </script>
-    """
-    st.components.v1.html(share_button_html, height=52)
-
-# --- 11. GEO-TAGGED SITE PHOTO ---
+# --- 9. GEO-TAGGED REPORT PHOTO ---
 from PIL import ImageOps, TiffImagePlugin
 import math
 import hashlib
@@ -534,6 +411,7 @@ st.caption('Refresh device GPS at the site before preparing each photo. Allow ca
 # Reuse the existing GPS widget in automatic mode; show one here in manual mode.
 photo_location = streamlit_geolocation() if manual_loc else location
 photo_structure = str(struct_disp)
+report_photo = None
 if photo_structure in ('Manual Entry', 'N/A'):
     photo_structure = st.text_input('Structure Number for Photo', key='geo_structure').strip()
 else:
@@ -573,7 +451,8 @@ snapshot = st.session_state.get('geo_snapshot')
 if snapshot:
     st.write(f"GPS selected: {snapshot['lat']:.6f}, {snapshot['lon']:.6f}")
     st.caption(f"{snapshot['address']} | Structure: {snapshot['structure']}")
-    camera = st.camera_input('Capture Site Photo', key=f'geo_camera_{st.session_state.geo_round}')
+    camera = st.file_uploader('📷 Add original HD camera photo', type=['jpg', 'jpeg', 'png'], key=f'geo_camera_{st.session_state.geo_round}')
+    st.caption('On Android choose Camera if offered, or take a full-resolution photo in the Camera app and select it here.')
     if camera is not None:
         raw = camera.getvalue()
         digest = hashlib.sha256(raw).hexdigest()
@@ -583,41 +462,165 @@ if snapshot:
             captured = datetime.now(ist_offset)
             if photo_structure != snapshot['structure']:
                 st.warning('Structure changed. Prepare a new photo.')
-            elif (captured - snapshot['gps_time']).total_seconds() > 120:
+            elif (captured - snapshot['gps_time']).total_seconds() > 300:
                 st.warning('GPS preparation expired. Refresh GPS and prepare again.')
             else:
                 try:
                     jpg = make_geo_photo(raw, snapshot, captured)
                     st.session_state.geo_result = dict(digest=digest, jpg=jpg,
-                        filename=captured.strftime('Geo_Photo_%Y%m%d_%H%M%S.jpg'))
+                        filename=captured.strftime('Geo_Photo_%Y%m%d_%H%M%S.jpg'),
+                        size=ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).size)
                 except Exception as e:
                     st.error(f'Photo processing failed: {e}')
     else:
         st.session_state.pop('geo_result', None)
 
     saved = st.session_state.get('geo_result')
-    if saved:
+    if saved and snapshot['structure'] == photo_structure:
         st.image(saved['jpg'], caption='Geo-tagged photo preview')
-        a, b = st.columns(2)
-        with a:
-            st.download_button('💾 SAVE PHOTO', saved['jpg'], saved['filename'],
-                               'image/jpeg', key='geo_download', use_container_width=True)
-        with b:
-            payload = base64.b64encode(saved['jpg']).decode('ascii')
-            filename = saved['filename']
-            st.components.v1.html(f'''<button id="geoShare" style="width:100%;height:42px;background:#25D366;color:white;border:0;border-radius:8px;font-weight:bold;cursor:pointer">📲 SHARE PHOTO</button>
-<script>
-document.getElementById('geoShare').onclick = async () => {{
-  try {{
-    const bytes = Uint8Array.from(atob('{payload}'), c => c.charCodeAt(0));
-    const file = new File([bytes], '{filename}', {{type:'image/jpeg'}});
-    if (navigator.canShare && navigator.canShare({{files:[file]}})) {{
-      await navigator.share({{files:[file],title:'Geo-tagged site photo'}});
-    }} else {{ alert('File sharing unavailable. Use SAVE PHOTO and share from your gallery.'); }}
-  }} catch(e) {{ if(e.name !== 'AbortError') alert('Use SAVE PHOTO and share from your gallery.'); }}
-}};
-</script>''', height=52)
-    st.caption('GPS is the device-reported location, not proof of site presence. Photo time is server receipt time in IST. Address lookup: OpenStreetMap contributors.')
+        st.caption(f"Original photo: {saved['size'][0]} × {saved['size'][1]} px")
+        if min(saved['size']) < 720:
+            st.warning('Low-resolution photo. Retake using your phone camera at full resolution.')
+        report_photo = saved
+st.caption('Use a freshly captured original camera photo, not a screenshot or an old gallery photo. GPS is device-reported; photo time is server receipt time (IST). Address: OpenStreetMap contributors.')
 
+# --- 10. ULTRA HD IMAGE CARD GENERATOR ---
+scale = 3
+width, height = 900 * scale, 570 * scale
+img = Image.new("RGB", (width, height), color="#050a0f")
+draw = ImageDraw.Draw(img)
+
+try:
+    font_title = ImageFont.load_default(size=25 * scale)
+    font_body = ImageFont.load_default(size=17 * scale)
+    font_val = ImageFont.load_default(size=19 * scale)
+except Exception:
+    font_title = font_body = font_val = ImageFont.load_default()
+
+draw.rectangle([20 * scale, 20 * scale, width - 20 * scale, height - 20 * scale], outline="#00d4ff", width=5 * scale)
+draw.text((40 * scale, 40 * scale), "⚡ OHE ATD SMART TOOL RECORD", fill="#00d4ff", font=font_title)
+draw.line([(40 * scale, 100 * scale), (width - 40 * scale, 100 * scale)], fill="#00d4ff", width=3 * scale)
+
+lines = [
+    f"📅 Date & Time: {curr_dt}",
+    f"📍 Location / Section: {area_disp[:40]}",
+    f"🏗️ Structure No: {photo_structure or struct_disp}",
+    f"📏 Tension Length (L): {L} m",
+    f"🌡️ Temperature: {theta_2} °C",
+]
+y_off = 120 * scale
+for line in lines:
+    draw.text((40 * scale, y_off), line, fill="#ffffff", font=font_body)
+    y_off += 40 * scale
+
+draw.rectangle([40 * scale, 340 * scale, width - 40 * scale, 520 * scale], fill="#1c2128", outline="#00d4ff", width=3 * scale)
+draw.text((60 * scale, 360 * scale), f"X (Chart): {x_val:.0f} mm  |  X (Measured): {x_measured:.0f} mm", fill="#ffb703", font=font_val)
+draw.text((60 * scale, 430 * scale), f"Y (Chart): {y_val:.0f} mm  |  Y (Measured): {y_measured:.0f} mm", fill="#ffb703", font=font_val)
+
+if report_photo is not None:
+    with Image.open(io.BytesIO(report_photo['jpg'])) as tagged:
+        tagged.load()
+        combined_width = max(img.width, tagged.width)
+        combined = Image.new('RGB', (combined_width, img.height + tagged.height), '#050a0f')
+        combined.paste(img, ((combined_width - img.width)//2, 0))
+        combined.paste(tagged, ((combined_width - tagged.width)//2, img.height))
+        img = combined
+        report_exif = tagged.getexif()
+else:
+    report_exif = None
+buf = io.BytesIO()
+if report_exif is not None:
+    img.save(buf, format='PNG', exif=report_exif)
+else:
+    img.save(buf, format='PNG')
+st.caption(f'Report resolution: {img.width} × {img.height} px | {len(buf.getvalue()) / 1048576:.2f} MB')
+
+# --- 11. SAVE & SHARE BUTTONS ---
+b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
+file_name_ts = f"ATD_Record_{datetime.now(ist_offset).strftime('%Y%m%d_%H%M%S')}.png"
+
+share_text = f"""⚡ *OHE ATD INSPECTION RECORD* ⚡
+📅 Date: {curr_dt}
+📍 Section: {area_disp[:35]}
+🏗️ Mast: {photo_structure or struct_disp}
+📏 Tension Length (L): {L} m
+🌡️ Temp: {theta_2} °C
+-----------------------------
+🔹 *X (Pulley Gap):* Calc {x_val:.0f} mm | Measured {x_measured:.0f} mm
+🔹 *Y (Weight Ht):* Calc {y_val:.0f} mm | Measured {y_measured:.0f} mm
+-----------------------------
+_Report generated via OHE ATD Smart Tool_"""
+
+encoded_text = urllib.parse.quote(share_text)
+whatsapp_fallback_url = f"https://api.whatsapp.com/send?text={encoded_text}"
+
+btn_col1, btn_col2 = st.columns(2)
+with btn_col1:
+    def notify_save():
+        st.toast("✅ Image Saved Successfully!", icon="💾")
+
+    st.download_button(
+        label="💾 SAVE IMAGE",
+        data=buf.getvalue(),
+        file_name=file_name_ts,
+        mime="image/png",
+        on_click=notify_save,
+        use_container_width=True
+    )
+
+with btn_col2:
+    share_button_html = f"""
+    <div style="display: flex; justify-content: center;">
+        <button id="shareBtn" style="
+            background-color: #25D366;
+            color: white;
+            border: 1.5px solid #20ba5a;
+            font-weight: bold;
+            font-size: 14px;
+            width: 100%;
+            height: 42px;
+            border-radius: 8px;
+            cursor: pointer;
+        ">📲 SHARE REPORT</button>
+    </div>
+
+    <script>
+    document.getElementById('shareBtn').onclick = async function() {{
+        const b64Data = '{b64_img}';
+        const fileName = '{file_name_ts}';
+        const shareMsg = decodeURIComponent('{encoded_text}');
+
+        try {{
+            const byteCharacters = atob(b64Data);
+            const byteNumbers = new Array(byteCharacters.length);
+            for (let i = 0; i < byteCharacters.length; i++) {{
+                byteNumbers[i] = byteCharacters.charCodeAt(i);
+            }}
+            const byteArray = new Uint8Array(byteNumbers);
+            const blob = new Blob([byteArray], {{ type: 'image/png' }});
+            const file = new File([blob], fileName, {{ type: 'image/png' }});
+
+            if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
+                await navigator.share({{
+                    title: 'OHE ATD Record',
+                    text: shareMsg,
+                    files: [file]
+                }});
+            }} else if (navigator.share) {{
+                alert("Image sharing unavailable. Save the report and attach it manually; only text will be shared now.");
+                await navigator.share({{
+                    title: 'OHE ATD Record',
+                    text: shareMsg
+                }});
+            }} else {{
+                alert('Image sharing unavailable. Use SAVE IMAGE and attach the report manually.');
+            }}
+        }} catch (err) {{
+            alert('Image sharing unavailable. Use SAVE IMAGE and attach the report manually.');
+        }}
+    }};
+    </script>
+    """
+    st.components.v1.html(share_button_html, height=52)
 
 st.markdown("<div style='text-align: center; font-size: 10px; margin-top: 25px; opacity: 0.6;'>DEVELOPED BY: A.K.MULCHANDANI JE/TRD</div>", unsafe_allow_html=True)
