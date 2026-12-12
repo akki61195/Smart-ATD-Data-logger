@@ -472,8 +472,12 @@ if snapshot:
                         size=ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).size)
                 except Exception as e:
                     st.error(f'Photo processing failed: {e}')
-    else:
+    # Keep processed photo across Streamlit reruns; clear explicitly below.
+    if st.button('Remove photo / retake', key='geo_remove'):
         st.session_state.pop('geo_result', None)
+        st.session_state.pop('geo_snapshot', None)
+        st.session_state.geo_round += 1
+        st.rerun()
 
     saved = st.session_state.get('geo_result')
     if saved and snapshot['structure'] == photo_structure:
@@ -558,6 +562,11 @@ if report_exif is not None:
     img.save(buf, format='JPEG', quality=92, subsampling=0, optimize=True, exif=report_exif)
 else:
     img.save(buf, format='JPEG', quality=92, subsampling=0, optimize=True)
+st.image(buf.getvalue(), caption='Final report preview (same file as Save Image)')
+if report_photo is not None:
+    st.success('Site photo included in report.')
+else:
+    st.warning('Report currently has no site photo. Prepare GPS and add a photo before saving if required.')
 st.caption(f'Report resolution: {img.width} × {img.height} px | {len(buf.getvalue()) / 1048576:.2f} MB')
 
 # --- 11. SAVE & SHARE BUTTONS ---
@@ -589,8 +598,9 @@ with btn_col1:
         data=buf.getvalue(),
         file_name=file_name_ts,
         mime="image/jpeg",
-        on_click=notify_save,
-        use_container_width=True
+        on_click="ignore",
+        use_container_width=True,
+        disabled=bool(snapshot and report_photo is None)
     )
 
 with btn_col2:
@@ -646,6 +656,9 @@ with btn_col2:
     }};
     </script>
     """
-    st.components.v1.html(share_button_html, height=52)
+    if not (snapshot and report_photo is None):
+        st.components.v1.html(share_button_html, height=52)
+    else:
+        st.info("Add the prepared photo before sharing.")
 
 st.markdown("<div style='text-align: center; font-size: 10px; margin-top: 25px; opacity: 0.6;'>DEVELOPED BY: A.K.MULCHANDANI JE/TRD</div>", unsafe_allow_html=True)
