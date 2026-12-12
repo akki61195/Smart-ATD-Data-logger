@@ -155,6 +155,9 @@ if "area_name" not in st.session_state:
 if "sync_id" not in st.session_state:
     st.session_state.sync_id = 0
 
+if "synced_gps" not in st.session_state:
+    st.session_state.synced_gps = None
+
 df = load_sheet_data()
 
 # --- 5. STRUCTURE SELECTION ---
@@ -175,6 +178,7 @@ st.divider()
 manual_loc = st.checkbox("✍️ Enter Location Manually", value=False)
 
 if manual_loc:
+    st.session_state.synced_gps = None
     c1, c2 = st.columns([2.5, 1.2])
     with c1:
         city_input = st.text_input("Enter City Name", value="Rajkot", label_visibility="collapsed")
@@ -194,9 +198,11 @@ else:
     with c1:
         location = streamlit_geolocation()
     with c2:
-        if location and location.get("latitude"):
+        if location and location.get("latitude") is not None and location.get("longitude") is not None:
             if st.button("🌡️ SYNC LIVE AREA & TEMP"):
                 with st.spinner("Syncing..."):
+                    st.session_state.synced_gps = dict(lat=float(location["latitude"]), lon=float(location["longitude"]),
+                                                       ts=int(datetime.now(timezone.utc).timestamp() * 1000))
                     fetched_t, err = get_weather_by_coords(location["latitude"], location["longitude"])
                     if fetched_t is not None:
                         st.session_state.temp_val = float(fetched_t)
@@ -351,14 +357,14 @@ if photo_structure in ('Manual Entry', 'N/A'):
     photo_structure = st.text_input('Structure Number', key='geo_structure').strip()
 st.caption('Complete inspection entries before opening the camera. Changing entries may reset the camera panel.')
 report_data = dict(structure=photo_structure, area=area_disp, length=L, temp=theta_2,
-                   x=x_val, y=y_val, mx=x_measured, my=y_measured)
+                   x=x_val, y=y_val, mx=x_measured, my=y_measured, gps=st.session_state.synced_gps)
 # Only numerical/text inspection data enters this iframe. No photo is sent back.
 payload = json.dumps(report_data, ensure_ascii=True).replace('<', '\\u003c')
 html = r"""
 <style>
-*{box-sizing:border-box}body{margin:0;font:15px system-ui;color:#e8f4fa;background:#101820}button{border:1px solid #258ba0;border-radius:8px;background:#123747;color:white;padding:12px;font-weight:700;cursor:pointer}button:disabled{opacity:.4}#gps{padding:7px 10px} .row{display:flex;gap:8px;align-items:center;margin:10px 0}.row button:not(#gps){flex:1}video,canvas.preview{width:100%;max-height:330px;object-fit:contain;background:#050a0f;border-radius:8px}small{color:#a7b9c4}#status{min-height:38px} [hidden]{display:none!important}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui;color:#e8f4fa;background:#101820}button{border:1px solid #258ba0;border-radius:8px;background:#123747;color:white;padding:12px;font-weight:700;cursor:pointer}button:disabled{opacity:.4}.row{display:flex;gap:8px;align-items:center;margin:10px 0}.row button{flex:1}video,canvas.preview{width:100%;max-height:330px;object-fit:contain;background:#050a0f;border-radius:8px}small{color:#a7b9c4}#status{min-height:38px} [hidden]{display:none!important}
 </style>
-<div class="row"><strong>Site GPS</strong><button id="gps" aria-label="Refresh GPS">↻ GPS Refresh</button></div>
+<div class="row"><strong>Site GPS (from Live Area &amp; Temp sync)</strong></div>
 <div id="gpsText">GPS not acquired</div><small id="accuracy"></small>
 <div class="row"><button id="open">📷 CAPTURE IMAGE</button><button id="snap" hidden>Take Photo</button><button id="cancel" hidden>Cancel</button></div>
 <video id="video" autoplay playsinline muted hidden></video>
@@ -369,22 +375,21 @@ html = r"""
 <small>JPEG · 3600 × 2400 · GPS coordinates printed when available. Address above is from the inspection form.</small>
 <script>
 const data = __PAYLOAD__;
-const $=id=>document.getElementById(id);let stream=null,photo=null,fix=null,photoFix=null,captured=null,blob=null,revision=0;
+const $=id=>document.getElementById(id);let stream=null,photo=null,fix=data.gps,photoFix=null,captured=null,blob=null,revision=0;
 const canvas=$('preview'), c=canvas.getContext('2d');
 function status(t){$('status').textContent=t;}
 function time(d){return d.toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hour12:true})+' IST';}
-function gps(){if(!navigator.geolocation){status('GPS unavailable in this browser.');return;}$('gps').disabled=true;$('gpsText').textContent='Acquiring fresh GPS…';navigator.geolocation.getCurrentPosition(p=>{fix={lat:p.coords.latitude,lon:p.coords.longitude,accuracy:p.coords.accuracy,ts:p.timestamp};$('gpsText').textContent=fix.lat.toFixed(6)+', '+fix.lon.toFixed(6);$('accuracy').textContent='Accuracy ±'+Math.round(fix.accuracy)+' m · '+time(new Date(fix.ts));$('gps').disabled=false;if(!photo)render();},e=>{fix=null;$('gpsText').textContent='GPS unavailable: '+e.message;$('accuracy').textContent='';$('gps').disabled=false;if(!photo)render();},{enableHighAccuracy:true,maximumAge:0,timeout:20000});}
-$('gps').onclick=gps;
+if(fix){$('gpsText').textContent=fix.lat.toFixed(6)+', '+fix.lon.toFixed(6);$('accuracy').textContent='GPS sync: '+time(new Date(fix.ts));}else{$('gpsText').textContent='No synced GPS. Use Live Area & Temp sync above if required.';}
 function stop(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;$('video').hidden=true;$('snap').hidden=true;$('cancel').hidden=true;$('open').disabled=false;}
 $('open').onclick=async()=>{if(!data.structure){status('Enter structure number first.');return;}try{$('open').disabled=true;stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}}});$('video').srcObject=stream;$('video').hidden=false;$('snap').hidden=false;$('cancel').hidden=false;await $('video').play();status('Aim camera and tap Take Photo.');}catch(e){stop();status('Camera unavailable: '+e.message+' — allow camera permission in browser.');}};
 $('cancel').onclick=()=>{stop();status('Camera closed.');};
-$('snap').onclick=()=>{const v=$('video');if(!v.videoWidth){status('Camera starting; try again.');return;}photo=document.createElement('canvas');photo.width=v.videoWidth;photo.height=v.videoHeight;photo.getContext('2d').drawImage(v,0,0);captured=new Date();photoFix=fix&&Date.now()-fix.ts<=300000?{...fix}:null;stop();$('remove').hidden=false;status('Photo captured locally: '+photo.width+' × '+photo.height+(photoFix?'':' · No fresh GPS; photo is not geotagged.'));render();};
+$('snap').onclick=()=>{const v=$('video');if(!v.videoWidth){status('Camera starting; try again.');return;}photo=document.createElement('canvas');photo.width=v.videoWidth;photo.height=v.videoHeight;photo.getContext('2d').drawImage(v,0,0);captured=new Date();photoFix=fix?{...fix}:null;stop();$('remove').hidden=false;status('Photo captured locally: '+photo.width+' × '+photo.height+(photoFix?'':' · No synced GPS; photo is not geotagged.'));render();};
 $('remove').onclick=()=>{stop();photo=null;photoFix=null;captured=null;$('remove').hidden=true;status('Photo removed.');render();};
 function text(t,x,y,size=60,color='white',max=1900){c.font=size+'px sans-serif';c.fillStyle=color;c.fillText(String(t),x,y,max);}
 function wrap(t,x,y,max,size,lines){c.font=size+'px sans-serif';let words=String(t).split(/\s+/),line='',out=[];for(const w of words){if(line&&c.measureText(line+' '+w).width>max){out.push(line);line=w;}else line=(line+' '+w).trim();}if(line)out.push(line);out.slice(0,lines).forEach((l,i)=>text(l+(i===lines-1&&out.length>lines?'…':''),x,y+i*(size+12),size,'white',max));}
 function render(){const rev=++revision;blob=null;$('save').disabled=$('share').disabled=true;c.fillStyle='#050a0f';c.fillRect(0,0,3600,2400);c.strokeStyle='#00d4ff';c.lineWidth=8;c.strokeRect(45,45,3510,2310);text('OHE ATD SMART TOOL RECORD',100,170,90,'#00d4ff',3400);c.fillStyle='#00d4ff';c.fillRect(100,225,3400,5);
 let fields=[['DATE & TIME',time(captured||new Date())],['LOCATION / SECTION',data.area],['STRUCTURE NO.',data.structure||'Not entered'],['TENSION LENGTH',data.length+' m'],['TEMPERATURE',data.temp+' °C']];let ys=[350,570,930,1150,1370];fields.forEach(([k,v],i)=>{text(k,110,ys[i],48,'#9daab5');wrap(v,110,ys[i]+85,1900,60,i===1?3:1);});c.fillStyle='#1c2128';c.fillRect(100,1570,1950,710);c.strokeRect(100,1570,1950,710);[['X',data.x,data.mx],['Y',data.y,data.my]].forEach(([a,b,m],i)=>{let y=1690+i*290;text(a+' (Chart): '+Number(b).toFixed(0)+' mm',150,y,70,'#ffb703');text('Measured: '+Number(m).toFixed(0)+' mm',150,y+105,65);});c.strokeRect(2110,275,1390,2025);
-if(photo){let ratio=Math.min(1330/photo.width,1590/photo.height),w=photo.width*ratio,h=photo.height*ratio;c.drawImage(photo,2140+(1330-w)/2,305+(1590-h)/2,w,h);text('SITE PHOTO · '+data.structure,2150,1990,48,'#00d4ff',1300);text(time(captured),2150,2070,45,'white',1300);text(photoFix?photoFix.lat.toFixed(6)+', '+photoFix.lon.toFixed(6):'GPS unavailable at capture',2150,2150,45,'white',1300);if(photoFix)text('GPS accuracy ±'+Math.round(photoFix.accuracy)+' m',2150,2230,42,'white',1300);}else{text('NO SITE PHOTO',2310,1250,65,'#9daab5',1100);}
+if(photo){let ratio=Math.min(1330/photo.width,1590/photo.height),w=photo.width*ratio,h=photo.height*ratio;c.drawImage(photo,2140+(1330-w)/2,305+(1590-h)/2,w,h);text('SITE PHOTO · '+data.structure,2150,1990,48,'#00d4ff',1300);text(time(captured),2150,2070,45,'white',1300);text(photoFix?photoFix.lat.toFixed(6)+', '+photoFix.lon.toFixed(6):'GPS not synced',2150,2150,45,'white',1300);if(photoFix)text('GPS sync: '+time(new Date(photoFix.ts)),2150,2230,42,'white',1300);}else{text('NO SITE PHOTO',2310,1250,65,'#9daab5',1100);}
 canvas.toBlob(b=>{if(rev!==revision)return;blob=b;$('save').disabled=$('share').disabled=!b;},'image/jpeg',.92);}
 function filename(){return 'ATD_Record_'+new Date().toISOString().replace(/[:.]/g,'-')+'.jpg';}
 $('save').onclick=()=>{if(!blob)return;const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename();a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);};
