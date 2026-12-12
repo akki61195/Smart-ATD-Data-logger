@@ -498,15 +498,15 @@ except Exception:
     font_title = font_body = font_val = ImageFont.load_default()
 
 draw.rectangle([20 * scale, 20 * scale, width - 20 * scale, height - 20 * scale], outline="#00d4ff", width=5 * scale)
-draw.text((40 * scale, 40 * scale), "⚡ OHE ATD SMART TOOL RECORD", fill="#00d4ff", font=font_title)
+draw.text((40 * scale, 40 * scale), "OHE ATD SMART TOOL RECORD", fill="#00d4ff", font=font_title)
 draw.line([(40 * scale, 100 * scale), (width - 40 * scale, 100 * scale)], fill="#00d4ff", width=3 * scale)
 
 lines = [
-    f"📅 Date & Time: {curr_dt}",
-    f"📍 Location / Section: {area_disp[:40]}",
-    f"🏗️ Structure No: {photo_structure or struct_disp}",
-    f"📏 Tension Length (L): {L} m",
-    f"🌡️ Temperature: {theta_2} °C",
+    f"Date & Time: {curr_dt}",
+    f"Location / Section: {area_disp[:40]}",
+    f"Structure No: {photo_structure or struct_disp}",
+    f"Tension Length (L): {L} m",
+    f"Temperature: {theta_2} °C",
 ]
 y_off = 120 * scale
 for line in lines:
@@ -520,24 +520,49 @@ draw.text((60 * scale, 430 * scale), f"Y (Chart): {y_val:.0f} mm  |  Y (Measured
 if report_photo is not None:
     with Image.open(io.BytesIO(report_photo['jpg'])) as tagged:
         tagged.load()
-        combined_width = max(img.width, tagged.width)
-        combined = Image.new('RGB', (combined_width, img.height + tagged.height), '#050a0f')
-        combined.paste(img, ((combined_width - img.width)//2, 0))
-        combined.paste(tagged, ((combined_width - tagged.width)//2, img.height))
-        img = combined
         report_exif = tagged.getexif()
+        canvas = Image.new('RGB', (3600, 2400), '#050a0f')
+        d = ImageDraw.Draw(canvas)
+        title = ImageFont.load_default(size=90)
+        body = ImageFont.load_default(size=60)
+        small = ImageFont.load_default(size=48)
+        d.rectangle((45,45,3555,2355), outline='#00d4ff', width=8)
+        d.text((100,85), 'OHE ATD SMART TOOL RECORD', font=title, fill='#00d4ff')
+        d.line((100,225,3500,225), fill='#00d4ff', width=5)
+        y = 310
+        for label, value in [('DATE & TIME', curr_dt), ('LOCATION / SECTION', area_disp[:140]), ('STRUCTURE NO.', str(photo_structure or struct_disp)), ('TENSION LENGTH', f'{L} m'), ('TEMPERATURE', f'{theta_2} °C')]:
+            d.text((110,y), label, font=small, fill='#9daab5')
+            y += 70
+            line = ''
+            for word in str(value).split():
+                candidate = (line + ' ' + word).strip()
+                if line and d.textlength(candidate, font=body) > 1900:
+                    d.text((110,y), line, font=body, fill='white'); y += 78; line = word
+                else:
+                    line = candidate
+            d.text((110,y), line, font=body, fill='white'); y += 110
+        y = max(y+30, 1570)
+        d.rectangle((100,y,2050,2280), fill='#1c2128', outline='#00d4ff', width=5)
+        for i, (axis, calc, measured) in enumerate([('X',x_val,x_measured),('Y',y_val,y_measured)]):
+            yy = y+45+i*230
+            d.text((150,yy), f'{axis} (Chart): {calc:.0f} mm', font=body, fill='#ffb703')
+            d.text((150,yy+90), f'Measured: {measured:.0f} mm', font=body, fill='white')
+        d.rectangle((2110,275,3500,2300), outline='#00d4ff', width=5)
+        fitted = ImageOps.contain(tagged.convert('RGB'), (1330,1965), Image.Resampling.LANCZOS)
+        canvas.paste(fitted, (2110+(1390-fitted.width)//2,275+(2025-fitted.height)//2))
+        img = canvas
 else:
     report_exif = None
 buf = io.BytesIO()
 if report_exif is not None:
-    img.save(buf, format='PNG', exif=report_exif)
+    img.save(buf, format='JPEG', quality=92, subsampling=0, optimize=True, exif=report_exif)
 else:
-    img.save(buf, format='PNG')
+    img.save(buf, format='JPEG', quality=92, subsampling=0, optimize=True)
 st.caption(f'Report resolution: {img.width} × {img.height} px | {len(buf.getvalue()) / 1048576:.2f} MB')
 
 # --- 11. SAVE & SHARE BUTTONS ---
 b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
-file_name_ts = f"ATD_Record_{datetime.now(ist_offset).strftime('%Y%m%d_%H%M%S')}.png"
+file_name_ts = f"ATD_Record_{datetime.now(ist_offset).strftime('%Y%m%d_%H%M%S')}.jpg"
 
 share_text = f"""⚡ *OHE ATD INSPECTION RECORD* ⚡
 📅 Date: {curr_dt}
@@ -563,7 +588,7 @@ with btn_col1:
         label="💾 SAVE IMAGE",
         data=buf.getvalue(),
         file_name=file_name_ts,
-        mime="image/png",
+        mime="image/jpeg",
         on_click=notify_save,
         use_container_width=True
     )
@@ -597,8 +622,8 @@ with btn_col2:
                 byteNumbers[i] = byteCharacters.charCodeAt(i);
             }}
             const byteArray = new Uint8Array(byteNumbers);
-            const blob = new Blob([byteArray], {{ type: 'image/png' }});
-            const file = new File([blob], fileName, {{ type: 'image/png' }});
+            const blob = new Blob([byteArray], {{ type: 'image/jpeg' }});
+            const file = new File([blob], fileName, {{ type: 'image/jpeg' }});
 
             if (navigator.canShare && navigator.canShare({{ files: [file] }})) {{
                 await navigator.share({{
