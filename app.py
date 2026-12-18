@@ -388,6 +388,11 @@ html = r"""
 <canvas id="preview" class="preview" width="3600" height="2400"></canvas>
 <div class="row"><button id="save">SAVE IMAGE</button><button id="share">SHARE REPORT</button></div>
 <small>JPEG · 3600 × 2400 · GPS coordinates printed when available. Address above is from the inspection form.</small>
+<hr><strong>LOCAL PATROLLING REGISTER</strong>
+<div class="row"><button id="store">STORE DATA + PHOTO</button><button id="export">EXCEL WITH PHOTOS</button></div>
+<label>Inspection date <input type="date" id="day"></label>
+<div id="registerStatus" role="status"></div><div id="records" style="max-height:220px;overflow:auto"></div>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <script>
 const data = __PAYLOAD__;
 const $=id=>document.getElementById(id);let stream=null,photo=null,fix=data.gps,photoFix=null,captured=null,blob=null,revision=0;
@@ -418,8 +423,21 @@ canvas.toBlob(b=>{if(rev!==revision)return;blob=b;$('save').disabled=$('share').
 function filename(){const d=captured||new Date(),parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(d),p=Object.fromEntries(parts.map(x=>[x.type,x.value]));return 'ATD_'+(data.structure||'Unknown').replace(/[^a-zA-Z0-9_-]/g,'-')+'_'+p.day+'-'+p.month+'-'+p.year+'_'+p.hour+p.minute+p.second+'.jpg';}
 $('save').onclick=()=>{if(!blob)return;const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename();a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);};
 $('share').onclick=async()=>{if(!blob)return;const file=new File([blob],filename(),{type:'image/jpeg'});try{if(navigator.canShare&&navigator.canShare({files:[file]}))await navigator.share({files:[file],title:'OHE ATD Record'});else status('File sharing not supported here. Save Image and attach manually.');}catch(e){status('Share not completed. Use Save Image if needed.');}};
+
+const dayOf=d=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
+$('day').value=dayOf(new Date());
+const regStatus=t=>$('registerStatus').textContent=t;
+const dbPromise=new Promise((resolve,reject)=>{try{const q=indexedDB.open('OHE_ATD_LOCAL_REGISTER',1);q.onupgradeneeded=()=>q.result.createObjectStore('records',{keyPath:'id'});q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);}catch(e){reject(e);}});
+async function dbOp(mode,fn){const db=await dbPromise;return new Promise((resolve,reject)=>{const tx=db.transaction('records',mode),q=fn(tx.objectStore('records'));tx.oncomplete=()=>resolve(q.result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});}
+async function records(){return (await dbOp('readonly',s=>s.getAll())).filter(r=>r.day===$('day').value).sort((a,b)=>a.ts.localeCompare(b.ts));}
+async function refreshRegister(){try{const rows=await records();$('records').replaceChildren();for(const r of rows){const line=document.createElement('div');line.className='row';const label=document.createElement('span');label.textContent=r.structure+' · '+r.temp+' °C · '+time(new Date(r.ts));const del=document.createElement('button');del.textContent='Delete';del.onclick=async()=>{if(confirm('Delete saved inspection '+r.structure+'?')){try{await dbOp('readwrite',s=>s.delete(r.id));await refreshRegister();}catch(e){regStatus(e.message);}}};line.append(label,del);$('records').append(line);}regStatus(rows.length+' inspection(s) saved for selected date.');}catch(e){regStatus('Local storage unavailable: '+e.message);}}
+$('day').onchange=refreshRegister;
+$('store').onclick=async()=>{if(!photo||!captured||!data.structure){regStatus('Enter structure and capture photo first.');return;}if(!photoFix){regStatus('Sync GPS before capturing photo for this register.');return;}const b=$('store');b.disabled=true;try{const ts=captured.toISOString(),id=data.structure+'|'+ts;const p=document.createElement('canvas'),scale=Math.min(1,1200/Math.max(photo.width,photo.height));p.width=Math.round(photo.width*scale);p.height=Math.round(photo.height*scale);p.getContext('2d').drawImage(photo,0,0,p.width,p.height);const image=p.toDataURL('image/jpeg',.82);const r={...data,id,ts,day:dayOf(captured),gps:photoFix,image,pw:p.width,ph:p.height};await dbOp('readwrite',s=>s.put(r));$('day').value=r.day;await refreshRegister();regStatus('Saved locally: '+r.structure+' · '+(await records()).length+' record(s).');}catch(e){regStatus('Not saved: '+e.message);}finally{b.disabled=false;}};
+$('export').onclick=async()=>{const b=$('export');b.disabled=true;try{const rows=await records();if(!rows.length)throw Error('No records for selected date.');if(!window.ExcelJS)throw Error('Excel library not loaded. Reconnect to internet and reload.');const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('ATD Inspection');ws.mergeCells('A1:M1');ws.getCell('A1').value='ATD INSPECTION REGISTER — '+$('day').value;ws.getRow(1).height=30;ws.getRow(1).font={bold:true,size:16};ws.addRow(['Sr.','Date & Time (IST)','Structure No.','Location','Length (m)','Temp (°C)','X Chart (mm)','X Actual (mm)','Y Chart (mm)','Y Actual (mm)','Latitude','Longitude','Site Photo']);ws.columns.forEach((col,i)=>col.width=[7,27,17,40,14,14,16,16,16,16,15,15,36][i]);ws.getRow(2).eachCell(cell=>{cell.font={bold:true,color:{argb:'FFFFFFFF'}};cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF17465A'}};cell.alignment={wrapText:true,vertical:'middle'};});ws.getRow(2).height=32;rows.forEach((r,i)=>{const row=ws.addRow([i+1,time(new Date(r.ts)),r.structure,r.area,r.length,r.temp,Math.round(r.x),r.mx,Math.round(r.y),r.my,r.gps.lat,r.gps.lon,'']);row.height=145;row.alignment={vertical:'middle',wrapText:true};const img=wb.addImage({base64:r.image,extension:'jpeg'}),scale=Math.min(230/r.pw,180/r.ph);ws.addImage(img,{tl:{col:12.1,row:row.number-1+.03},ext:{width:r.pw*scale,height:r.ph*scale},editAs:'oneCell'});});ws.views=[{state:'frozen',ySplit:2}];ws.pageSetup={orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:0};const bytes=await wb.xlsx.writeBuffer(),url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})),a=document.createElement('a');a.href=url;a.download='ATD_Inspection_'+$('day').value+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);regStatus('Excel generated. Check downloads.');}catch(e){regStatus('Export failed: '+e.message);}finally{b.disabled=false;}};
+refreshRegister();
+
 window.addEventListener('pagehide',stop);render();
 </script>
 """.replace('__PAYLOAD__', payload)
-st.components.v1.html(html, height=1050, scrolling=True)
+st.components.v1.html(html, height=1450, scrolling=True)
 st.markdown("<div style='text-align:center;font-size:10px;margin-top:25px;opacity:.6;'>DEVELOPED BY: A.K.MULCHANDANI JE/TRD</div>", unsafe_allow_html=True)
